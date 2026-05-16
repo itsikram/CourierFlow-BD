@@ -1,0 +1,464 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  password      String
+  name          String
+  phone         String?
+  role          UserRole  @default(SELLER)
+  isActive      Boolean   @default(true)
+  emailVerified Boolean   @default(false)
+  
+  // Multi-tenant fields
+  tenantId      String
+  tenant        Tenant    @relation(fields: [tenantId], references: [id])
+  
+  // Relations
+  orders        Order[]
+  teamMember    TeamMember?
+  notifications Notification[]
+  auditLogs     AuditLog[]
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  @@index([email])
+  @@index([tenantId])
+  @@map("users")
+}
+
+model Tenant {
+  id              String          @id @default(uuid())
+  name            String
+  slug            String          @unique
+  plan            SubscriptionPlan @default(STARTER)
+  status          TenantStatus    @default(ACTIVE)
+  
+  // Settings stored as JSON
+  settings        Json            @default("{\"smsNotifications\": true, \"autoBookCourier\": false}")
+  
+  // Relations
+  users           User[]
+  orders          Order[]
+  couriers        CourierIntegration[]
+  subscriptions   Subscription[]
+  teamMembers     TeamMember[]
+  codSettlements  CODSettlement[]
+  smsLogs         SMSLog[]
+  webhookLogs     WebhookLog[]
+  notifications   Notification[]
+  auditLogs       AuditLog[]
+  
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  
+  @@index([slug])
+  @@map("tenants")
+}
+
+model TeamMember {
+  id          String      @id @default(uuid())
+  
+  tenantId    String
+  tenant      Tenant      @relation(fields: [tenantId], references: [id])
+  
+  userId      String      @unique
+  user        User        @relation(fields: [userId], references: [id])
+  
+  role        TeamRole    @default(VIEWER)
+  permissions Json        @default("[]")
+  
+  invitedBy   String
+  joinedAt    DateTime?
+  
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@map("team_members")
+}
+
+model Subscription {
+  id                  String              @id @default(uuid())
+  
+  tenantId            String
+  tenant              Tenant              @relation(fields: [tenantId], references: [id])
+  
+  plan                SubscriptionPlan    @default(STARTER)
+  status              SubscriptionStatus  @default(TRIAL)
+  price               Decimal             @db.Decimal(10, 2)
+  billingCycle        BillingCycle        @default(MONTHLY)
+  
+  currentPeriodStart  DateTime
+  currentPeriodEnd    DateTime
+  cancelAtPeriodEnd   Boolean             @default(false)
+  
+  paymentMethod       String?
+  paymentReference    String?
+  
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  
+  @@index([tenantId])
+  @@map("subscriptions")
+}
+
+model Order {
+  id                String      @id @default(uuid())
+  
+  tenantId          String
+  tenant            Tenant      @relation(fields: [tenantId], references: [id])
+  
+  userId            String
+  user              User        @relation(fields: [userId], references: [id])
+  
+  // Customer info
+  customerName      String
+  customerPhone     String
+  customerAddress   String
+  customerDistrict  String?
+  customerArea      String?
+  
+  // Product info
+  productName       String
+  quantity          Int         @default(1)
+  productPrice      Decimal?    @db.Decimal(10, 2)
+  
+  // COD info
+  codAmount         Decimal     @db.Decimal(10, 2)
+  
+  // Courier info
+  courierId         String?
+  courier           CourierIntegration? @relation(fields: [courierId], references: [id])
+  trackingId        String?
+  
+  // Status
+  status            OrderStatus @default(PENDING)
+  
+  // Notes
+  notes             String?
+  
+  // Relations
+  trackingEvents    TrackingEvent[]
+  codSettlement     CODSettlement?
+  smsLogs           SMSLog[]
+  notifications     Notification[]
+  
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  deletedAt         DateTime?   // Soft delete
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@index([status])
+  @@index([trackingId])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model CourierIntegration {
+  id            String          @id @default(uuid())
+  
+  tenantId      String
+  tenant        Tenant          @relation(fields: [tenantId], references: [id])
+  
+  name          String
+  provider      CourierProvider
+  isActive      Boolean         @default(true)
+  
+  // API credentials (encrypted)
+  credentials   Json
+  
+  // Settings
+  settings      Json            @default("{}")
+  
+  // Relations
+  orders        Order[]
+  codSettlements CODSettlement[]
+  webhookLogs   WebhookLog[]
+  
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  
+  @@index([tenantId])
+  @@index([provider])
+  @@map("courier_integrations")
+}
+
+model TrackingEvent {
+  id            String          @id @default(uuid())
+  
+  orderId       String
+  order         Order           @relation(fields: [orderId], references: [id])
+  
+  status        TrackingStatus
+  description   String
+  location      String?
+  
+  // Raw courier data
+  courierData   Json?
+  
+  occurredAt    DateTime
+  
+  createdAt     DateTime        @default(now())
+  
+  @@index([orderId])
+  @@index([status])
+  @@index([occurredAt])
+  @@map("tracking_events")
+}
+
+model CODSettlement {
+  id            String          @id @default(uuid())
+  
+  orderId       String          @unique
+  order         Order           @relation(fields: [orderId], references: [id])
+  
+  tenantId      String
+  tenant        Tenant          @relation(fields: [tenantId], references: [id])
+  
+  courierId     String
+  courier       CourierIntegration @relation(fields: [courierId], references: [id])
+  
+  amount        Decimal         @db.Decimal(10, 2)
+  deliveryCharge Decimal?       @db.Decimal(10, 2)
+  
+  status        CODStatus       @default(PENDING)
+  
+  trackingId    String?
+  settledAt     DateTime?
+  settlementRef String?
+  
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  
+  @@index([tenantId])
+  @@index([courierId])
+  @@index([status])
+  @@index([settledAt])
+  @@map("cod_settlements")
+}
+
+model SMSLog {
+  id            String      @id @default(uuid())
+  
+  tenantId      String
+  tenant        Tenant      @relation(fields: [tenantId], references: [id])
+  
+  orderId       String?
+  order         Order?      @relation(fields: [orderId], references: [id])
+  
+  phone         String
+  message       String
+  provider      String
+  
+  status        SMSStatus   @default(PENDING)
+  externalId    String?
+  errorMessage  String?
+  
+  sentAt        DateTime?
+  deliveredAt   DateTime?
+  
+  createdAt     DateTime    @default(now())
+  
+  @@index([tenantId])
+  @@index([orderId])
+  @@index([status])
+  @@map("sms_logs")
+}
+
+model WebhookLog {
+  id            String      @id @default(uuid())
+  
+  tenantId      String?
+  tenant        Tenant?     @relation(fields: [tenantId], references: [id])
+  
+  courierId     String?
+  courier       CourierIntegration? @relation(fields: [courierId], references: [id])
+  
+  provider      String
+  payload       Json
+  signature     String?
+  
+  status        WebhookStatus @default(PENDING)
+  processedAt   DateTime?
+  errorMessage  String?
+  
+  createdAt     DateTime    @default(now())
+  
+  @@index([tenantId])
+  @@index([provider])
+  @@index([status])
+  @@map("webhook_logs")
+}
+
+model Notification {
+  id            String              @id @default(uuid())
+  
+  tenantId      String
+  tenant        Tenant              @relation(fields: [tenantId], references: [id])
+  
+  userId        String
+  user          User                @relation(fields: [userId], references: [id])
+  
+  orderId       String?
+  order         Order?              @relation(fields: [orderId], references: [id])
+  
+  type          NotificationType
+  title         String
+  message       String
+  data          Json?
+  
+  isRead        Boolean             @default(false)
+  readAt        DateTime?
+  
+  createdAt     DateTime            @default(now())
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@index([isRead])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id            String      @id @default(uuid())
+  
+  tenantId      String
+  tenant        Tenant      @relation(fields: [tenantId], references: [id])
+  
+  userId        String?
+  user          User?       @relation(fields: [userId], references: [id])
+  
+  action        String
+  entity        String
+  entityId      String?
+  
+  oldValues     Json?
+  newValues     Json?
+  
+  ipAddress     String?
+  userAgent     String?
+  
+  createdAt     DateTime    @default(now())
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// Enums
+enum UserRole {
+  ADMIN
+  SELLER
+  STAFF
+}
+
+enum TeamRole {
+  OWNER
+  ADMIN
+  MANAGER
+  VIEWER
+}
+
+enum Permission {
+  VIEW_ORDERS
+  CREATE_ORDERS
+  EDIT_ORDERS
+  DELETE_ORDERS
+  VIEW_TRACKING
+  MANAGE_TEAM
+  VIEW_BILLING
+  MANAGE_SETTINGS
+}
+
+enum SubscriptionPlan {
+  STARTER
+  GROWTH
+  PRO
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PACKED
+  SHIPPED
+  DELIVERED
+  RETURNED
+  CANCELLED
+}
+
+enum CourierProvider {
+  PATHAO
+  REDX
+  STEADFAST
+  PAPERFLY
+}
+
+enum TrackingStatus {
+  PENDING
+  PICKED
+  IN_TRANSIT
+  HUB_RECEIVED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  PARTIAL_DELIVERED
+  RETURNED
+}
+
+enum CODStatus {
+  PENDING
+  PROCESSING
+  SETTLED
+  DISPUTED
+}
+
+enum SMSStatus {
+  PENDING
+  SENT
+  FAILED
+  DELIVERED
+}
+
+enum WebhookStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum NotificationType {
+  ORDER_CREATED
+  ORDER_UPDATED
+  TRACKING_UPDATE
+  COD_SETTLED
+  COURIER_WEBHOOK
+  SYSTEM
+}
